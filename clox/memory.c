@@ -58,6 +58,14 @@ void markValue(Value value) {
   if (IS_OBJ(value)) markObject(AS_OBJ(value));
 }
 
+void countObjectReference(Obj* object) {
+  if (object != NULL) object->referenceCount++;
+}
+
+static void countValueReference(Value value) {
+  if (IS_OBJ(value)) countObjectReference(AS_OBJ(value));
+}
+
 static void markArray(ValueArray* array) {
   for (int i = 0; i < array->count; i++) {
     markValue(array->values[i]);
@@ -129,6 +137,146 @@ static void freeObject(Obj* object) {
   }
 }
 
+static void countArrayReferences(ValueArray* array) {
+  for (int i = 0; i < array->count; i++) {
+    countValueReference(array->values[i]);
+  }
+}
+
+static void countTableReferences(Table* table) {
+  for (int i = 0; i < table->capacity; i++) {
+    Entry* entry = &table->entries[i];
+    if (!entry->occupied) continue;
+    countValueReference(entry->key);
+    countValueReference(entry->value);
+  }
+}
+
+static void countObjectReferences(Obj* object) {
+  switch (object->type) {
+    case OBJ_CLOSURE: {
+      ObjClosure* closure = (ObjClosure*)object;
+      countObjectReference((Obj*)closure->function);
+      for (int i = 0; i < closure->upvalueCount; i++) {
+        countObjectReference((Obj*)closure->upvalues[i]);
+      }
+      break;
+    }
+    case OBJ_FUNCTION: {
+      ObjFunction* function = (ObjFunction*)object;
+      countObjectReference((Obj*)function->name);
+      countArrayReferences(&function->chunk.constants);
+      break;
+    }
+    case OBJ_UPVALUE:
+      countValueReference(((ObjUpvalue*)object)->closed);
+      break;
+    case OBJ_NATIVE:
+    case OBJ_STRING:
+      break;
+  }
+}
+
+static void countRootReferences() {
+  if (vm.stack != NULL) {
+    for (Value* slot = vm.stack; slot < vm.stackTop; slot++) {
+      countValueReference(*slot);
+    }
+  }
+
+  for (int i = 0; i < vm.frameCount; i++) {
+    countObjectReference(vm.frames[i].callable);
+  }
+
+  for (ObjUpvalue* upvalue = vm.openUpvalues;
+       upvalue != NULL; upvalue = upvalue->next) {
+    countObjectReference((Obj*)upvalue);
+  }
+
+  countTableReferences(&vm.globalNames);
+  countTableReferences(&vm.immutableGlobals);
+  countArrayReferences(&vm.globalValues);
+
+  if (vm.hasPendingPush) {
+    countValueReference(vm.pendingPush);
+  }
+
+  countCompilerRoots();
+}
+
+static void releaseObjectReferences(Obj* object) {
+  switch (object->type) {
+    case OBJ_CLOSURE: {
+      ObjClosure* closure = (ObjClosure*)object;
+      closure->function->obj.referenceCount--;
+      for (int i = 0; i < closure->upvalueCount; i++) {
+        if (closure->upvalues[i] != NULL) {
+          closure->upvalues[i]->obj.referenceCount--;
+        }
+      }
+      break;
+    }
+    case OBJ_FUNCTION: {
+      ObjFunction* function = (ObjFunction*)object;
+      if (function->name != NULL) function->name->obj.referenceCount--;
+      for (int i = 0; i < function->chunk.constants.count; i++) {
+        Value value = function->chunk.constants.values[i];
+        if (IS_OBJ(value)) AS_OBJ(value)->referenceCount--;
+      }
+      break;
+    }
+    case OBJ_UPVALUE: {
+      Value value = ((ObjUpvalue*)object)->closed;
+      if (IS_OBJ(value)) AS_OBJ(value)->referenceCount--;
+      break;
+    }
+    case OBJ_NATIVE:
+    case OBJ_STRING:
+      break;
+  }
+}
+
+static void collectUnreferenced() {
+  for (Obj* object = vm.objects; object != NULL; object = object->next) {
+    object->referenceCount = 0;
+  }
+
+  countRootReferences();
+  for (Obj* object = vm.objects; object != NULL; object = object->next) {
+    countObjectReferences(object);
+  }
+
+  bool removed;
+  do {
+    removed = false;
+    Obj* previous = NULL;
+    Obj* object = vm.objects;
+
+    while (object != NULL) {
+      if (object->referenceCount == 0) {
+        Obj* unreferenced = object;
+        object = object->next;
+
+        if (previous != NULL) {
+          previous->next = object;
+        } else {
+          vm.objects = object;
+        }
+
+        if (unreferenced->type == OBJ_STRING) {
+          tableDelete(&vm.strings, OBJ_VAL(unreferenced));
+        }
+        releaseObjectReferences(unreferenced);
+        freeObject(unreferenced);
+        removed = true;
+      } else {
+        previous = object;
+        object = object->next;
+      }
+    }
+  } while (removed);
+}
+
 static void markRoots() {
   if (vm.stack != NULL) {
     for (Value* slot = vm.stack; slot < vm.stackTop; slot++) {
@@ -190,6 +338,7 @@ void collectGarbage() {
   size_t before = vm.bytesAllocated;
 #endif
 
+  collectUnreferenced();
   markRoots();
   traceReferences();
   tableRemoveWhite(&vm.strings);

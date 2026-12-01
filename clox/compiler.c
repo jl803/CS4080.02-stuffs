@@ -1027,3 +1027,11 @@ void markCompilerRoots() {
     compiler = compiler->enclosing;
   }
 }
+
+void countCompilerRoots() {
+  Compiler* compiler = current;
+  while (compiler != NULL) {
+    countObjectReference((Obj*)compiler->function);
+    compiler = compiler->enclosing;
+  }
+}
