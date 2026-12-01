@@ -1,0 +1,13 @@
+fun makeCycle() {
+  var closure;
+  fun loop() {
+    if (false) closure();
+  }
+  closure = loop;
+}
+
+for (var i = 0; i < 1000; i = i + 1) {
+  makeCycle();
+}
+
+print "hybrid collector passed";
