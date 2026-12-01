@@ -259,8 +259,10 @@ static uint8_t identifierConstant(Token* name) {
   }
 
   uint8_t index = (uint8_t)vm.globalValues.count;
+  push(key);
   writeValueArray(&vm.globalValues, UNDEFINED_VAL);
   tableSet(&vm.globalNames, key, NUMBER_VAL(index));
+  pop();
   return index;
 }
 static bool identifiersEqual(Token* a, Token* b) {
@@ -331,11 +333,13 @@ static bool isGlobalMutable(Token* name) {
 static void setGlobalMutability(Token* name, bool isMutable) {
   ObjString* string = copyString(name->start, name->length);
   Value key = OBJ_VAL(string);
+  push(key);
   if (isMutable) {
     tableDelete(&vm.immutableGlobals, key);
   } else {
     tableSet(&vm.immutableGlobals, key, NIL_VAL);
   }
+  pop();
 }
 static void addLocal(Token name, bool isMutable) {
   if (current->localCount == UINT16_COUNT) {
@@ -1014,4 +1018,12 @@ ObjFunction* compile(const char* source) {
   ObjFunction* function = endCompiler();
   FREE_ARRAY(Local, compiler.locals, compiler.localCapacity);
   return parser.hadError ? NULL : function;
+}
+
+void markCompilerRoots() {
+  Compiler* compiler = current;
+  while (compiler != NULL) {
+    markObject((Obj*)compiler->function);
+    compiler = compiler->enclosing;
+  }
 }
