@@ -28,6 +28,8 @@ typedef enum {
 
 struct Obj {
   ObjType type;
+  bool isMarked;
+  int referenceCount;
   struct Obj* next;
 };
 

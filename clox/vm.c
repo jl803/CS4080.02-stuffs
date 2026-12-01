@@ -54,6 +54,7 @@ static void resetStack() {
   vm.stackTop = vm.stack;
   vm.frameCount = 0;
   vm.openUpvalues = NULL;
+  vm.hasPendingPush = false;
 }
 static inline ObjFunction* frameFunction(CallFrame* frame) {
   if (frame->callable->type == OBJ_FUNCTION) {
@@ -85,22 +86,39 @@ static void runtimeError(const char* format, ...) {
 }
 static void defineNative(const char* name, int arity,
                          NativeFn function) {
-  ObjString* string = copyString(name, (int)strlen(name));
+  push(OBJ_VAL(copyString(name, (int)strlen(name))));
+  push(OBJ_VAL(newNative(arity, function)));
   int index = vm.globalValues.count;
-  writeValueArray(&vm.globalValues,
-                  OBJ_VAL(newNative(arity, function)));
-  tableSet(&vm.globalNames, OBJ_VAL(string), NUMBER_VAL(index));
+  writeValueArray(&vm.globalValues, vm.stackTop[-1]);
+  tableSet(&vm.globalNames, vm.stackTop[-2], NUMBER_VAL(index));
+  pop();
+  pop();
 }
 
 void initVM() {
-  vm.stackCapacity = GROW_CAPACITY(0);
-  vm.stack = GROW_ARRAY(Value, NULL, 0, vm.stackCapacity);
-  resetStack();
   vm.objects = NULL;
+  vm.bytesAllocated = 0;
+  vm.nextGC = 1024 * 1024;
+  vm.grayCount = 0;
+  vm.grayCapacity = 0;
+  vm.grayStack = NULL;
+  vm.hasPendingPush = false;
+  vm.pendingPush = NIL_VAL;
+
+  vm.stack = NULL;
+  vm.stackTop = NULL;
+  vm.stackCapacity = 0;
+  vm.frameCount = 0;
+  vm.openUpvalues = NULL;
+
   initTable(&vm.globalNames);
   initTable(&vm.immutableGlobals);
   initValueArray(&vm.globalValues);
   initTable(&vm.strings);
+
+  vm.stackCapacity = GROW_CAPACITY(0);
+  vm.stack = GROW_ARRAY(Value, NULL, 0, vm.stackCapacity);
+  resetStack();
 
   defineNative("abs", 1, absNative);
   defineNative("clock", 0, clockNative);
@@ -122,6 +140,9 @@ void freeVM() {
 void push(Value value) {
   int count = (int)(vm.stackTop - vm.stack);
   if (count == vm.stackCapacity) {
+    vm.pendingPush = value;
+    vm.hasPendingPush = true;
+
     int oldCapacity = vm.stackCapacity;
     int frameOffsets[FRAMES_MAX];
     for (int i = 0; i < vm.frameCount; i++) {
@@ -154,6 +175,8 @@ void push(Value value) {
       upvalue->location = vm.stack + upvalueOffsets[upvalueIndex++];
     }
     FREE_ARRAY(int, upvalueOffsets, openUpvalueCount);
+
+    vm.hasPendingPush = false;
   }
 
   *vm.stackTop = value;
@@ -255,8 +278,8 @@ static bool isFalsey(Value value) {
   return IS_NIL(value) || (IS_BOOL(value) && !AS_BOOL(value));
 }
 static void concatenate() {
-  ObjString* b = AS_STRING(pop());
-  ObjString* a = AS_STRING(pop());
+  ObjString* b = AS_STRING(peek(0));
+  ObjString* a = AS_STRING(peek(1));
 
   int length = a->length + b->length;
   char* chars = ALLOCATE(char, length + 1);
@@ -265,6 +288,8 @@ static void concatenate() {
   chars[length] = '\0';
 
   ObjString* result = takeString(chars, length);
+  pop();
+  pop();
   push(OBJ_VAL(result));
 }
 static InterpretResult run() {
